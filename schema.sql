@@ -6,8 +6,14 @@ create table if not exists public.word_progress (
   seen        int  not null default 0,
   first_seen  date,                      -- first day the word was swiped
   known_on    date,                      -- day it was first swiped right ("learned"); drives the daily chart
+  rev         text not null default 'new' check (rev in ('new','learning','known')),  -- English → Arabic direction
+  rev_on      date,
   updated_at  timestamptz not null default now()
 );
+-- If the table already exists from an earlier version:
+alter table public.word_progress add column if not exists rev text not null default 'new';
+alter table public.word_progress add column if not exists rev_on date;
+
 alter table public.word_progress enable row level security;
 -- Single-user app with no login: the publishable key may read and write this one table.
 create policy "app read"   on public.word_progress for select to anon using (true);
