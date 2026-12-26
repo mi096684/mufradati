@@ -383,6 +383,31 @@ dialog#sheet::backdrop{background:rgba(0,0,0,.4)}
   .ib.bk{margin-inline-start:0}
 }
 @media(min-width:1024px) and (max-width:1240px){nav button{padding:0 11px}#hd .ht,#hd .wm{max-width:calc(50% - 290px)}#hd .seg .chip{padding:0 9px;font-size:13px}#hd #q{width:190px}}
+
+/* ===== quick sort ===== */
+.sbar{position:sticky;top:56px;z-index:5;height:5px;border-radius:9px;background:var(--line);overflow:hidden;margin-bottom:10px}
+.sbar i{display:block;height:100%;background:var(--accent-strong);transition:width .2s}
+.sg{background:var(--surface);border:1px solid var(--line);border-radius:22px;margin-bottom:14px;overflow:hidden;content-visibility:auto;contain-intrinsic-size:auto 1250px}
+.sg h3{margin:0;padding:12px 16px 4px;font-size:13px;color:var(--mute);font-weight:600}
+.sr{display:flex;align-items:center;gap:8px;padding:6px 14px 6px 10px;border-top:1px solid var(--line);min-height:56px}
+.sg h3+.sr{border-top:0}
+.sr .sw{flex:1;min-width:0;text-align:start;color:var(--ink);background:none;padding:2px 0;line-height:1.7}
+.sr .sw b{font-size:23px;font-weight:600}
+.sr .sw small{display:none;font-size:13.5px;color:var(--mute);line-height:1.5;direction:ltr;text-align:right;font-family:Poppins,sans-serif}
+.sr.on .sw small,.sr.pk .sw small{display:block}
+.sr .mk{width:50px;height:44px;border-radius:14px;border:1.5px solid var(--line);display:grid;place-items:center;flex:none;color:var(--mute);background:none}
+.sr .mk svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+.sr .mk.y[aria-pressed=true]{background:var(--ok);border-color:var(--ok);color:#fff}
+.sr .mk.n[aria-pressed=true]{background:var(--accent-strong);border-color:var(--accent-strong);color:#fff}
+.sr.cur{box-shadow:inset -4px 0 0 var(--accent-strong)}
+.sf2{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--line);background:var(--soft)}
+.sf2 button{flex:1;min-height:44px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:14px;font-weight:600}
+.sf2[hidden]{display:none}
+.sorth{display:flex;align-items:center;gap:12px;width:100%;text-align:start;margin:14px 0;padding:14px 18px;border-radius:22px;background:var(--surface);border:1.5px solid var(--accent-strong);color:var(--ink)}
+.sorth>span:nth-child(2){flex:1;display:flex;flex-direction:column;line-height:1.6}.sorth b{font-size:17px}.sorth small{font-size:13px;color:var(--mute)}
+.sorth .ms{color:var(--accent-strong)}
+.skeys{display:none;font-size:13px;color:var(--mute);margin:0 0 12px}
+@media(min-width:1024px){.sbar{top:72px}.skeys{display:block}body[data-tab=sort] #main{max-width:760px;margin-inline:auto}}
 </style>
 </head>
 <body>
@@ -418,10 +443,32 @@ const AR=n=>Number(n).toLocaleString("ar-EG");
 const ls={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 const today=()=>{const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
 
+/* sort order: topic by topic, easy everyday topics first */
+const ORDW=CGRP.flatMap(g=>g[1]).flatMap(c=>W.filter(w=>w[1]===c)),ORD=new Map(ORDW.map((w,i)=>[w[0],i]));
+let SL=null;
 /* ---------- storage: Claude account → Supabase → this device ---------- */
 let P=ls.get("mf_progress",{});
 const blank=id=>({word_id:id,status:"new",difficult:false,seen:0,first_seen:null,known_on:null,rev:"new",rev_on:null,box:0,due:null});
-const rec=id=>P[id]||blank(id);
+/* quick-sort marks: M[id]=[1 know | 0 don't know | 2 cleared, time]. The later of a mark and a practice record wins. */
+const M=ls.get("mf_sort",{});let sortCol=null,sortQ=new Set(ls.get("mf_sortq",[])),sortT=0,sortBusy=false;
+const mark=id=>M[id]&&M[id][0]<2?M[id][0]:null;
+const rec=id=>{const r=P[id]||blank(id),m=M[id];if(!m||m[0]===2||(r.updated_at&&Date.parse(r.updated_at)>m[1]))return r;
+  return m[0]?{...r,status:"known",rev:"known",difficult:false,seen:Math.max(1,r.seen||0),due:null,srt:1}:{...r,status:r.status==="known"?"learning":r.status,rev:r.rev==="known"?"learning":r.rev,due:null,srt:0}};
+/* marks are saved about 100 words to a document, read again just before each save so two devices never erase each other */
+const chunkOf=id=>"c"+Math.floor((ORD.get(id)??0)/100);
+const mergeMarks=a=>(a||[]).forEach(x=>{const [id,v,t]=x.split("|");if(!M[id]||M[id][1]<+t)M[id]=[+v,+t]});
+function setMark(ids,v){const t=Date.now();ids.forEach(id=>{M[id]=[v,t];sortQ.add(chunkOf(id))});ls.set("mf_sort",M);ls.set("mf_sortq",[...sortQ]);clearTimeout(sortT);sortT=setTimeout(flushSort,1200)}
+async function flushSort(){
+  if(sortBusy||!sortCol||!sortQ.size)return;sortBusy=true;
+  try{for(const c of [...sortQ]){sortQ.delete(c);
+      try{const d=sortCol.doc(c),sn=await d.get();if(sn.exists)mergeMarks(sn.data().a);
+        await d.set({a:Object.keys(M).filter(id=>chunkOf(id)===c).map(id=>id+"|"+M[id][0]+"|"+M[id][1])})}
+      catch(e){sortQ.add(c);throw e}}
+    setSync(SYNC[store.name])}
+  catch(e){setSync("بلا اتصال — سيُحفظ لاحقًا")}
+  ls.set("mf_sortq",[...sortQ]);ls.set("mf_sort",M);sortBusy=false;
+  if(sortQ.size){clearTimeout(sortT);sortT=setTimeout(flushSort,syncBad?15000:800)}
+}
 let store={name:"device",save:async()=>{}};
 const SYNC={device:"محفوظ على هذا الجهاز",claude:"محفوظ في حسابك",supabase:"محفوظ في السحابة"};
 let syncBad="";
@@ -437,21 +484,37 @@ async function claudeStore(){
   const snap=await col.get();const fresh={};
   snap.docs.forEach(d=>{const r=d.data();if(r&&r.word_id)fresh[r.word_id]={...r}});
   P={...P,...fresh};
+  const sc=db.collection("data/users/"+uid+"/lists/sort"),ss=await sc.get(),was=JSON.stringify(M),mine={...M},got={};
+  ss.docs.forEach(d=>{const a=d.data().a||[];a.forEach(x=>{const [id,,t]=x.split("|");got[id]=Math.max(got[id]||0,+t)});mergeMarks(a)});
+  Object.keys(mine).forEach(id=>{if(!got[id]||got[id]<mine[id][1])sortQ.add(chunkOf(id))});
+  sortCol=sc;if(JSON.stringify(M)!==was){ls.set("mf_sort",M);if(SL&&!SL.touched)SL=null}
   return {name:"claude",save:async r=>col.doc(hid(r.word_id)).set(r)};
 }
 const H=()=>({apikey:CONFIG.SUPABASE_KEY,"Content-Type":"application/json"});
+/* quick-sort marks live in the same table, one row per word, id "~sort:<word>": known = I know it, learning = I don't, new = cleared */
+const SP="~sort:",SV=["learning","known","new"];
+const asMark=r=>r.word_id.slice(SP.length)+"|"+SV.indexOf(r.status)+"|"+Date.parse(r.updated_at);
 async function supabaseStore(){
   if(!CONFIG.SUPABASE_URL.startsWith("https://"))return null;
+  const base=CONFIG.SUPABASE_URL+"/rest/v1/"+CONFIG.TABLE;
+  const read=async q=>{const res=await fetch(base+"?select=*&"+q,{headers:H()});if(!res.ok)throw new Error("supabase "+res.status);return res.json()};
+  const upsert=async body=>{const x=await fetch(base+"?on_conflict=word_id",{method:"POST",headers:{...H(),Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify(body)});if(!x.ok)throw new Error("supabase "+x.status)};
+  const was=JSON.stringify(M),mine={...M},got={};
   for(let off=0;;off+=1000){/* PostgREST returns at most 1000 rows per request, so read in pages */
-    const res=await fetch(CONFIG.SUPABASE_URL+"/rest/v1/"+CONFIG.TABLE+"?select=*&order=word_id&limit=1000&offset="+off,{headers:H()});
-    if(!res.ok)throw new Error("supabase "+res.status);
-    const rows=await res.json();
-    rows.forEach(r=>{const a=P[r.word_id];if(!a||(a.updated_at||"")<(r.updated_at||""))P[r.word_id]=r});
+    const rows=await read("order=word_id&limit=1000&offset="+off);
+    rows.forEach(r=>{
+      if(r.word_id.startsWith(SP)){got[r.word_id.slice(SP.length)]=Date.parse(r.updated_at);mergeMarks([asMark(r)]);return}
+      const a=P[r.word_id];if(!a||(a.updated_at||"")<(r.updated_at||""))P[r.word_id]=r});
     if(rows.length<1000)break;
   }
-  return {name:"supabase",save:async r=>{
-    const x=await fetch(CONFIG.SUPABASE_URL+"/rest/v1/"+CONFIG.TABLE+"?on_conflict=word_id",{method:"POST",headers:{...H(),Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify(r)});
-    if(!x.ok)throw new Error("supabase "+x.status)}};
+  Object.keys(mine).forEach(id=>{if(!got[id]||got[id]<mine[id][1])sortQ.add(chunkOf(id))});
+  sortCol={doc:c=>({
+    get:async()=>{const n=+c.slice(1)*100,ids=ORDW.slice(n,n+100).map(w=>'"'+SP+w[0]+'"');
+      const rows=await read("word_id=in.("+encodeURIComponent(ids.join(","))+")");
+      return {exists:rows.length>0,data:()=>({a:rows.map(asMark)})}},
+    set:async({a})=>upsert(a.map(x=>{const [id,v,t]=x.split("|");return {...blank(SP+id),status:SV[+v],updated_at:new Date(+t).toISOString()}}))})};
+  if(JSON.stringify(M)!==was){ls.set("mf_sort",M);if(SL&&!SL.touched)SL=null}
+  return {name:"supabase",save:upsert};
 }
 let queue=ls.get("mf_queue",[]),busy=false;
 async function flush(){
@@ -468,7 +531,8 @@ function put(id,ch){
   P[id]=r;ls.set("mf_progress",P);
   if(!queue.includes(id))queue.push(id);ls.set("mf_queue",queue);flush();
 }
-addEventListener("online",flush);
+addEventListener("online",()=>{flush();flushSort()});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(sortT);flushSort()}});
 
 /* ---------- state ---------- */
 const S={tab:"home",cat:null,sub:"m1",wf:"all",wv:"cats",pv:"scenes",hm:"drill",dr:null,...ls.get("mf_ui",{})};
@@ -516,8 +580,8 @@ const seen=r=>r.seen>0;
 const isWord=w=>w[5]!=="p";
 const both=r=>r.status==="known"&&r.rev==="known";
 const SUBS=[["m1","الشهور الميلادية"],["m2","الشهور الهجرية"],["d","أيام الأسبوع"],["s","فصول السنة"]];
-const WF=[["all","كل الكلمات"],["unseen","لم أرَها بعد"],["seen","رأيتُها"],["known","أعرفها"],["hard","الصعبة"],["both","أتقنتُها بالاتجاهين"]];
-const wfTest={all:()=>true,unseen:r=>!seen(r),seen:r=>seen(r),known:r=>r.status==="known",hard:r=>r.difficult,both:both};
+const WF=[["all","كل الكلمات"],["unseen","لم أرَها بعد"],["seen","رأيتُها"],["known","أعرفها"],["no","لا أعرفها (من الفرز)"],["hard","الصعبة"],["both","أتقنتُها بالاتجاهين"]];
+const wfTest={all:()=>true,unseen:r=>!seen(r),seen:r=>seen(r),known:r=>r.status==="known",hard:r=>r.difficult,no:r=>r.srt===0,both:both};
 
 /* ---------- home ---------- */
 const DAYS=["الأحد","الاثنين","الثلاثاء","الأربعاء","الخميس","الجمعة","السبت"];
@@ -540,6 +604,7 @@ function home(){
     <div class="hnum"><b>${AR(tdy)}</b><span>كلمة جديدة اليوم</span></div>
     <div class="hacts hl">${due?`<button class="btn accent" data-dr="review"><span class="ms">event_repeat</span>ابدأ مراجعة اليوم</button>`:""}${nx[0]?`<button class="btn ${due?"ghost":"accent"}" data-dr="scene:${nx[0].id}"><span class="ms">play_arrow</span>تابِع: <span class="w">${esc(nx[0].name)}</span></button>`:""}</div>
   </section>
+  ${sortCard()}
   <div class="lanes">
     ${lane("seen","visibility","var(--ok)",s,"رأيتُها")}${lane("unseen","visibility_off","var(--mute)",never,"لم أرَها بعد")}${lane("hard","star","var(--acc)",d,"صعبة")}${lane("known","verified","var(--ok)",k,"أعرفها")}${lane("both","swap_horiz","var(--blue)",b,"أتقنتُها بالاتجاهين",1)}
   </div>
@@ -558,6 +623,44 @@ function home(){
   </div>
   ${nx.length?`<section class="cont"><div class="sechead"><h2>تابِع التعلّم</h2><button class="link" data-goto="practice">كل المشاهد<span class="ms">chevron_left</span></button></div>
   <div class="srows">${nx.map(x=>{const dd=sceneDone(x),nn=x.ids.length;return `<button class="srow" data-dr="scene:${x.id}"><span class="ms">${x.icon}</span><span class="sn"><b class="w">${esc(x.name)}</b><span class="mini"><i style="width:${100*dd/nn}%"></i></span></span><small>${AR(dd)}/${AR(nn)}</small></button>`}).join("")}</div></section>`:""}`;
+}
+
+/* ---------- quick sort ---------- */
+const SB=20,SF={show:"left",book:"all"},YES='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',NO='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+const sortStat=()=>{let y=0,n=0;W.forEach(w=>{const m=mark(w[0]);if(m===1)y++;else if(m===0)n++});return {y,n,l:W.length-y-n}};
+const sortCard=()=>{const t=sortStat();return t.l?`<button class="sorth" data-a="sort"><span class="ms">checklist</span><span><b>فرز سريع: أعرفها أو لا أعرفها</b><small>${t.l===W.length?`علّم كل الكلمات مرة واحدة (${AR(W.length)})`:`بقي ${AR(t.l)} من ${AR(W.length)}`}</small></span><span class="ms">chevron_left</span></button>`:""};
+function sortHead(){const t=sortStat();
+  hd(ib("sortback","arrow_forward","رجوع",0,"bk")+ttl("بقي "+AR(t.l),`أعرفها ${AR(t.y)} · لا أعرفها ${AR(t.n)}`)+ib("sheet","tune","التصفية",(SF.show!=="left")+(SF.book!=="all")));
+  const b=$("sbar");if(b)b.style.width=100*(t.y+t.n)/W.length+"%"}
+const sortRow=w=>{const m=mark(w[0]);return `<div class="sr${m!=null?" on":""}" data-id="${esc(w[0])}"><button class="sw" data-pk><b class="w">${esc(w[2])}</b><small>${esc(w[4])}</small></button><button class="mk y" data-mk="1" aria-pressed="${m===1}" aria-label="أعرفها">${YES}</button><button class="mk n" data-mk="0" aria-pressed="${m===0}" aria-label="لا أعرفها">${NO}</button></div>`};
+function sortMore(k){
+  for(;k>0&&SL.at<SL.ws.length;k--){const g=SL.ws.slice(SL.at,SL.at+SB);SL.at+=SB;let last="";
+    const h=[...new Set(g.map(w=>CN[w[1]][1]))].join(" · ");
+    const left=g.some(w=>mark(w[0])==null);
+    $("slist").insertAdjacentHTML("beforeend",`<section class="sg"><h3>${esc(h)}</h3>${g.map(sortRow).join("")}<div class="sf2"${left?"":" hidden"}><button data-rest="1">الباقي أعرفها</button><button data-rest="0">الباقي لا أعرفها</button></div></section>`)}
+  $("smore").hidden=SL.at>=SL.ws.length;
+}
+function sortView(){
+  if(!SL)SL={touched:false,at:0,ws:ORDW.filter(w=>{const m=mark(w[0]);return (SF.book==="all"||inBook(w,SF.book))&&(SF.show==="left"?m==null:SF.show==="all"||m===(SF.show==="yes"?1:0))})};
+  SL.at=0;
+  main.innerHTML=`<div class="sbar"><i id="sbar"></i></div><p class="skeys"><kbd>→</kbd> أعرفها &nbsp; <kbd>←</kbd> لا أعرفها &nbsp; <kbd>↑</kbd> ارجع كلمة</p><div id="slist"></div>${SL.ws.length?"":`<p class="empty">لا توجد كلمات هنا</p>`}<div id="smore" style="height:60px"></div>`;
+  sortHead();sortMore(3);
+  const io=new IntersectionObserver(es=>{if(!$("smore")||!SL){io.disconnect();return}if(es.some(e=>e.isIntersecting))while(SL.at<SL.ws.length&&$("smore").getBoundingClientRect().top<innerHeight+1400)sortMore(2)},{rootMargin:"1400px"});io.observe($("smore"));
+  sortCur(null);
+}
+function sortCur(row){document.querySelectorAll(".sr.cur").forEach(x=>x.classList.remove("cur"));
+  const r=row||[...document.querySelectorAll(".sr:not(.on)")][0];if(r)r.classList.add("cur");return r}
+function sortPaint(row){const m=mark(row.dataset.id);row.classList.toggle("on",m!=null);row.classList.remove("pk");
+  row.querySelectorAll(".mk").forEach(b=>b.setAttribute("aria-pressed",m===+b.dataset.mk));
+  const g=row.closest(".sg");g.querySelector(".sf2").hidden=!g.querySelector(".sr:not(.on)")}
+function sortSet(row,v){SL.touched=true;setMark([row.dataset.id],mark(row.dataset.id)===v?2:v);sortPaint(row);sortHead()}
+function sortKey(k){
+  const all=[...document.querySelectorAll(".sr")],i=all.findIndex(x=>x.classList.contains("cur"));if(!all.length)return;
+  let j=i<0?0:i;
+  if(k==="ArrowUp")j=Math.max(0,j-1);else if(k==="ArrowDown")j=Math.min(all.length-1,j+1);
+  else{const v=k==="ArrowRight"?1:0;if(mark(all[j].dataset.id)!==v)sortSet(all[j],v);j=Math.min(all.length-1,j+1)}
+  if(j>all.length-30)sortMore(2);
+  const r=sortCur(all[j]),y=r.getBoundingClientRect();if(y.top<110||y.bottom>innerHeight*.6)scrollBy({top:y.top-innerHeight*.4});
 }
 
 /* ---------- words ---------- */
@@ -592,7 +695,7 @@ function words(keep){
       main.innerHTML=tabs+BOOKS.map(([k,n,ic,ps])=>`<h3 class="sec">${esc(n)}</h3><div class="cats">${card(k,ps.length?"الكتاب كله":n,ic)}${ps.map(p=>card(k+p,PARTN[k](p),ic)).join("")}</div>`).join("");
       return;
     }
-    main.innerHTML=tabs+`<div class="cats"><button class="cat" data-cat="ALL"><span class="ms">library_books</span><b>كل الكلمات</b><small>${AR(W.length)} كلمة وعبارة</small><span class="mini"><i style="width:${pct(W)}%"></i></span></button></div>`+CGRP.map(([g,cs])=>`<h3 class="sec">${g}</h3><div class="cats">${cs.map(c=>{const [,nm,ic]=CN[c],ws=W.filter(w=>w[1]===c),df=ws.filter(w=>isWord(w)&&rec(w[0]).difficult).length;
+    main.innerHTML=tabs+sortCard()+`<div class="cats"><button class="cat" data-cat="ALL"><span class="ms">library_books</span><b>كل الكلمات</b><small>${AR(W.length)} كلمة وعبارة</small><span class="mini"><i style="width:${pct(W)}%"></i></span></button></div>`+CGRP.map(([g,cs])=>`<h3 class="sec">${g}</h3><div class="cats">${cs.map(c=>{const [,nm,ic]=CN[c],ws=W.filter(w=>w[1]===c),df=ws.filter(w=>isWord(w)&&rec(w[0]).difficult).length;
       return `<button class="cat" data-cat="${c}"><span class="ms">${ic}</span><b>${esc(nm)}</b><small>${AR(ws.length)} ${c==="GR"?"كلمة وعبارة":"كلمة"}${df?` · ${AR(df)} صعبة`:""}</small><span class="mini"><i style="width:${pct(ws)}%"></i></span></button>`}).join("")}</div>`).join("");
     return;
   }
@@ -645,6 +748,7 @@ function sheet(){
   else if(S.tab==="hard"){const f=S.f.hard,br=S.hm==="browse";t="الكلمات الصعبة";
     b=fl("الطريقة",`<select data-hm>${o("drill","تدريب مركّز",S.hm)}${o("browse","تصفّح الكل",S.hm)}</select>`)+fl("الفئة",`<select data-f="cat">${o("all","الكل بالترتيب",f.cat)}${o("mix","الكل مخلوطًا",f.cat)}${cats(f.cat)}</select>`)
      +(br?fl("الكتاب",`<select data-f="book">${bookOpts(f.book||"all")}</select>`)+fl("الاتجاه",`<select data-f="dir">${o("ar","العربية أولًا",f.dir)}${o("en","الإنجليزية أولًا",f.dir)}</select>`):cfgInner())}
+  else if(S.tab==="sort"){t="الفرز السريع";b=`<div class="fl">اعرض${chips("data-ss",[["left","الباقية"],["yes","أعرفها"],["no","لا أعرفها"],["all","الكل"]],SF.show)}</div>`+fl("الكتاب",`<select data-sb>${bookOpts(SF.book)}</select>`)}
   else{t="إعدادات التدريب";b=cfgInner()}
   $("sheet").innerHTML=`<div class="sh"><h2>${t}</h2><button class="ib" data-a="shclose" aria-label="إغلاق"><span class="ms">close</span></button></div><div class="sb">${b}</div><div class="sf">${clear}<button class="btn accent" id="${S.tab==="words"?"shn":"shk"}" data-a="shclose">${ok}</button></div>`;
 }
@@ -862,6 +966,7 @@ function render(){
   document.querySelectorAll("#nav button").forEach(b=>b.setAttribute("aria-current",b.dataset.t===S.tab));
   document.body.classList.remove("deck-on");main.dataset.tab=S.tab;document.body.dataset.tab=S.tab;
   if(S.tab==="home"){hd(logo);home()}else if(S.tab==="words")words();
+  else if(S.tab==="sort")sortView();
   else if(S.tab==="practice"){
     if(S.pv==="free")deck("practice");
     else if(S.pv==="drill"&&S.dr){if(!DR||DR.kind==="hard")startDrill(S.dr.kind,S.dr.id);drillView()}
@@ -871,10 +976,16 @@ function render(){
     else{if(!DR||DR.kind!=="hard")startDrill("hard");drillView()}
   }
 }
-$("nav").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;S.search=S.sidx=false;if(S.tab===b.dataset.t&&S.tab==="words")S.cat=null;if(S.tab===b.dataset.t&&S.tab==="practice"){S.pv="scenes";DR=null}S.tab=b.dataset.t;S.flip=false;S.q="";saveUI();render();scrollTo(0,0)});
+$("nav").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;SL=null;S.search=S.sidx=false;if(S.tab===b.dataset.t&&S.tab==="words")S.cat=null;if(S.tab===b.dataset.t&&S.tab==="practice"){S.pv="scenes";DR=null}S.tab=b.dataset.t;S.flip=false;S.q="";saveUI();render();scrollTo(0,0)});
 document.addEventListener("click",e=>{
   if(e.target===$("sheet")){$("sheet").close();return}
   const b=e.target.closest("button");if(!b)return;
+  if(b.dataset.a==="sort"){S.from=S.tab;S.tab="sort";SL=null;SF.show="left";SF.book="all";saveUI();render();scrollTo(0,0);return}
+  if(b.dataset.a==="sortback"){S.tab=S.from==="words"?"words":"home";SL=null;saveUI();render();scrollTo(0,0);return}
+  if(b.dataset.mk!=null){const r=b.closest(".sr");sortSet(r,+b.dataset.mk);b.blur();const nx=r.nextElementSibling;sortCur(nx&&nx.classList.contains("sr")?nx:null);return}
+  if(b.dataset.rest!=null){const g=b.closest(".sg"),rs=[...g.querySelectorAll(".sr:not(.on)")];SL.touched=true;setMark(rs.map(r=>r.dataset.id),+b.dataset.rest);rs.forEach(sortPaint);sortHead();sortCur(null);return}
+  if(b.dataset.pk!=null){b.closest(".sr").classList.toggle("pk");b.blur();return}
+  if(b.dataset.ss){SF.show=b.dataset.ss;SL=null;sortView();sheet();scrollTo(0,0);return}
   if(b.dataset.go){S.tab="words";S.cat="ALL";S.adv={...ADV0};LIM=60;S.wf=b.dataset.go;S.q="";saveUI();render();scrollTo(0,0);return}
   if(b.dataset.sec!=null){const k=b.dataset.sec;S.open=S.open||{};S.open[k]=!S.open[k];saveUI();const y=scrollY;render();scrollTo(0,y);return}
   if(b.dataset.book){S.cat="ALL";S.q="";S.wf="all";S.adv={...ADV0,book:b.dataset.book};LIM=60;saveUI();words();scrollTo(0,0);return}
@@ -902,12 +1013,14 @@ document.addEventListener("click",e=>{
 document.addEventListener("input",e=>{if(e.target.id==="q"){S.q=e.target.value;LIM=60;words(true);return}
   const k=e.target.dataset.cfg;if(!k)return;CFG[k]=+e.target.value;ls.set("mf_cfg",CFG);document.querySelectorAll(`[data-cv="${k}"]`).forEach(l=>l.textContent=AR(CFG[k]))});
 document.addEventListener("change",e=>{const el=e.target;
+  if(el.hasAttribute("data-sb")){SF.book=el.value;SL=null;sortView();scrollTo(0,0);return}
   if(el.dataset.adv){S.adv[el.dataset.adv]=el.value;LIM=60;saveUI();words();return}
   if(el.dataset.f){const wh=S.tab==="hard"?"hard":"practice";S.f[wh][el.dataset.f]=el.value;delete shuffled[wh];delete shuffled.hardd;S.flip=false;if(wh==="hard")DR=null;saveUI();render();return}
   if(el.dataset.cfg){if(DR)drillView();return}
   if(el.hasAttribute("data-hm")){S.hm=el.value;DR=null;saveUI();render();sheet();return}
 });
 document.addEventListener("keydown",e=>{
+  if(S.tab==="sort"){if(!$("sheet").open&&/^Arrow/.test(e.key)&&!/INPUT|SELECT/.test(e.target.tagName)){e.preventDefault();sortKey(e.key)}return}
   if(/INPUT|SELECT|BUTTON/.test(e.target.tagName)&&e.key!=="ArrowRight"&&e.key!=="ArrowLeft"||/INPUT|SELECT/.test(e.target.tagName)||!$("top")||$("sheet").open)return;
   const w=S.tab==="practice"?(S.pv==="free"?"practice":"drill"):(S.hm==="browse"?"hard":"drill");
   if(e.key==="ArrowRight")fling(1,w);else if(e.key==="ArrowLeft")fling(-1,w);
@@ -919,7 +1032,7 @@ render();setSync(SYNC.device);
   catch(e){setSync("تعذّر الاتصال — محفوظ على هذا الجهاز")}
   if(store.name!=="device"){
     const local=ls.get("mf_progress",{});Object.keys(local).forEach(id=>{const a=local[id],b=P[id];if(!b||(a.updated_at||"")>(b.updated_at||"")){P[id]=a;if(!queue.includes(id))queue.push(id)}});
-    ls.set("mf_progress",P);setSync(SYNC[store.name]);render();flush();
+    ls.set("mf_progress",P);setSync(SYNC[store.name]);render();flush();flushSort();
   }
   if("serviceWorker" in navigator&&location.protocol==="https:"&&!window.claude){try{navigator.serviceWorker.register("sw.js")}catch(e){}}
 })();
